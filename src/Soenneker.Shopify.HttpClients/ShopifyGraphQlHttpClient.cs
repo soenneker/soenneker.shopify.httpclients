@@ -16,9 +16,8 @@ public sealed class ShopifyGraphQlHttpClient : IShopifyGraphQlHttpClient
 {
     private readonly IHttpClientCache _httpClientCache;
     private readonly IConfiguration _config;
-    private readonly string _cacheKey = $"{nameof(ShopifyGraphQlHttpClient)}-{Guid.NewGuid():N}";
+    private readonly string _cacheKey = CreateCacheKey();
 
-    private const string _prodBaseUrlTemplate = "https://{store_name}.myshopify.com/admin/api/{api_version}/graphql.json";
     private const string _defaultApiVersion = "2026-07";
 
     public ShopifyGraphQlHttpClient(IHttpClientCache httpClientCache, IConfiguration config)
@@ -29,13 +28,17 @@ public sealed class ShopifyGraphQlHttpClient : IShopifyGraphQlHttpClient
 
     public ValueTask<HttpClient> Get(CancellationToken cancellationToken = default)
     {
-        return _httpClientCache.Get(_cacheKey, (config: _config, baseUrl: ResolveBaseUrl(_config)), static state =>
+        string? url = _config["Shopify:ClientBaseUrl"];
+        string? store = string.IsNullOrWhiteSpace(url) ? _config.GetStringStrict("Shopify:StoreName") : null;
+        return _httpClientCache.Get(_cacheKey, (config: _config, url, store), static state =>
         {
             var apiKey = state.config.GetStringStrict("Shopify:AccessToken");
 
             return new HttpClientOptions
             {
-                BaseAddress = new Uri(state.baseUrl),
+                BaseAddress = state.store is null
+                    ? new Uri(state.url!)
+                    : new Uri($"https://{state.store}.myshopify.com/admin/api/{state.config["Shopify:ApiVersion"] ?? _defaultApiVersion}/graphql.json"),
                 DefaultRequestHeaders = new Dictionary<string, string>
                 {
                     { "X-Shopify-Access-Token", apiKey },
@@ -44,19 +47,11 @@ public sealed class ShopifyGraphQlHttpClient : IShopifyGraphQlHttpClient
         }, cancellationToken);
     }
 
-    private static string ResolveBaseUrl(IConfiguration config)
+    private static string CreateCacheKey()
     {
-        string? clientBaseUrl = config["Shopify:ClientBaseUrl"];
-
-        if (!string.IsNullOrWhiteSpace(clientBaseUrl))
-            return clientBaseUrl;
-
-        string storeName = config.GetStringStrict("Shopify:StoreName");
-        string apiVersion = config["Shopify:ApiVersion"] ?? _defaultApiVersion;
-
-        return _prodBaseUrlTemplate
-            .Replace("{store_name}", storeName, StringComparison.Ordinal)
-            .Replace("{api_version}", apiVersion, StringComparison.Ordinal);
+        Span<byte> bytes = stackalloc byte[16];
+        Guid.NewGuid().TryWriteBytes(bytes);
+        return System.Buffers.Text.Base64Url.EncodeToString(bytes);
     }
 
     public void Dispose()
