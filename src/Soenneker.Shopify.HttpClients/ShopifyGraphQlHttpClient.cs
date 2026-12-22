@@ -16,7 +16,7 @@ public sealed class ShopifyGraphQlHttpClient : IShopifyGraphQlHttpClient
 {
     private readonly IHttpClientCache _httpClientCache;
     private readonly IConfiguration _config;
-    private readonly string _cacheKey = CreateCacheKey();
+    private string? _cacheKey;
 
     private const string _defaultApiVersion = "2026-07";
 
@@ -30,7 +30,7 @@ public sealed class ShopifyGraphQlHttpClient : IShopifyGraphQlHttpClient
     {
         string? url = _config["Shopify:ClientBaseUrl"];
         string? store = string.IsNullOrWhiteSpace(url) ? _config.GetStringStrict("Shopify:StoreName") : null;
-        return _httpClientCache.Get(_cacheKey, (config: _config, url, store), static state =>
+        return _httpClientCache.Get(Volatile.Read(ref _cacheKey) ?? InitializeCacheKey(), (config: _config, url, store), static state =>
         {
             var apiKey = state.config.GetStringStrict("Shopify:AccessToken");
 
@@ -47,20 +47,22 @@ public sealed class ShopifyGraphQlHttpClient : IShopifyGraphQlHttpClient
         }, cancellationToken);
     }
 
-    private static string CreateCacheKey()
+    private string InitializeCacheKey()
     {
         Span<byte> bytes = stackalloc byte[16];
         Guid.NewGuid().TryWriteBytes(bytes);
-        return System.Buffers.Text.Base64Url.EncodeToString(bytes);
+        string key = System.Buffers.Text.Base64Url.EncodeToString(bytes);
+        return Interlocked.CompareExchange(ref _cacheKey, key, null) ?? key;
     }
 
     public void Dispose()
     {
-        _httpClientCache.RemoveSync(_cacheKey);
+        if (Volatile.Read(ref _cacheKey) is { } key)
+            _httpClientCache.RemoveSync(key);
     }
 
     public ValueTask DisposeAsync()
     {
-        return _httpClientCache.Remove(_cacheKey);
+        return Volatile.Read(ref _cacheKey) is { } key ? _httpClientCache.Remove(key) : default;
     }
 }
